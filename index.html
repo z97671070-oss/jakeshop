@@ -1,0 +1,261 @@
+import asyncio
+import json
+import logging
+import os
+import sqlite3
+from datetime import datetime
+from aiogram import Bot, Dispatcher, executor, types
+from aiogram.dispatcher.filters.state import State, StatesGroup
+from aiogram.dispatcher import FSMContext
+from aiogram.contrib.fsm_storage.memory import MemoryStorage
+
+# --- НЕГІЗГІ БАПТАУЛАР ---
+BOT_TOKEN = "8868564023:AAFNnF-dfjIl2PnPCBtuFVOs23o24fcmWd8"  # @BotFather берген токен
+ADMIN_ID = 8372467283  # Өз Telegram ID-іңіз (@userinfobot арқылы білуге болады)
+WEB_APP_URL = "https://jakeshop.vercel.app"  # Mini App HTTPS сілтемесі
+
+# --- 1. HTML САЙТ ФАЙЛЫН АВТО-ЖАСАУ (Purple Design) ---
+HTML_CODE = """<!DOCTYPE html>
+<html lang="kk">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>jakeshop</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+        :root {
+            --bg-color: #0b0712;
+            --card-bg: rgba(26, 17, 43, 0.7);
+            --card-border: rgba(168, 85, 247, 0.2);
+            --accent-purple: #a855f7;
+            --subtext-color: #a78bfa;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+        body {
+            background-color: var(--bg-color);
+            background-image: 
+                radial-gradient(circle at 50% 0%, rgba(168, 85, 247, 0.15) 0%, transparent 60%),
+                radial-gradient(circle at 100% 100%, rgba(236, 72, 153, 0.1) 0%, transparent 50%);
+            color: #f3e8ff;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            min-height: 100vh;
+            padding: 20px 16px;
+            display: flex; flex-direction: column;
+        }
+        .header { text-align: center; margin-bottom: 24px; }
+        .header h1 {
+            font-size: 28px; font-weight: 800;
+            background: linear-gradient(135deg, #c084fc 0%, #a855f7 50%, #ec4899 100%);
+            -webkit-background-clip: text; -webkit-text-fill-color: transparent;
+            margin-bottom: 6px; text-transform: lowercase;
+        }
+        .header p { font-size: 13px; color: var(--subtext-color); opacity: 0.9; }
+        .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; margin-bottom: 24px; }
+        .card {
+            background: var(--card-bg); border: 1px solid var(--card-border);
+            border-radius: 16px; padding: 16px; display: flex; flex-direction: column;
+            justify-content: space-between; backdrop-filter: blur(12px);
+            box-shadow: 0 8px 20px rgba(0,0,0,0.4);
+        }
+        .card h3 { font-size: 15px; margin-bottom: 6px; text-transform: lowercase; }
+        .price { font-size: 16px; font-weight: 700; color: var(--accent-purple); margin-bottom: 14px; }
+        .buy-btn {
+            background: linear-gradient(135deg, #a855f7 0%, #7c3aed 100%);
+            color: #fff; border: none; border-radius: 10px; padding: 10px;
+            font-size: 13px; font-weight: 600; cursor: pointer; text-align: center;
+        }
+        .buy-btn:active { opacity: 0.8; }
+        .support-btn {
+            margin-top: auto; display: flex; align-items: center; justify-content: center;
+            padding: 14px; background: rgba(168, 85, 247, 0.15);
+            border: 1px solid rgba(168, 85, 247, 0.3); border-radius: 14px;
+            color: #e9d5ff; text-decoration: none; font-size: 14px; font-weight: 600;
+        }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>jakeshop</h1>
+        <p>өзіңізге қажетті модты таңдап, кілт сатып алыңыз</p>
+    </div>
+    <div class="grid" id="modList"></div>
+    <a href="https://t.me/Jakesofter" class="support-btn" target="_blank">💬 поддержка (@Jakesofter)</a>
+
+    <script>
+        const tg = window.Telegram.WebApp;
+        tg.expand();
+
+        const defaultMods = [
+            { id: 1, name: "pubg cheat", price: 2500 },
+            { id: 2, name: "drip client", price: 3000 },
+            { id: 3, name: "pubg cheat (30 дней)", price: 5000 },
+            { id: 4, name: "drip cheat", price: 3000 }
+        ];
+
+        function loadMods() {
+            const container = document.getElementById("modList");
+            container.innerHTML = "";
+            defaultMods.forEach(mod => {
+                container.innerHTML += `
+                    <div class="card">
+                        <div>
+                            <h3>${mod.name}</h3>
+                            <div class="price">${mod.price} ₸</div>
+                        </div>
+                        <button class="buy-btn" onclick="selectMod('${mod.name}', ${mod.price})">сатып алу</button>
+                    </div>
+                `;
+            });
+        }
+
+        function selectMod(name, price) {
+            tg.sendData(JSON.stringify({ action: "buy", name: name, price: price }));
+        }
+
+        loadMods();
+    </script>
+</body>
+</html>
+"""
+
+def create_html_if_not_exists():
+    if not os.path.exists("index.html"):
+        with open("index.html", "w", encoding="utf-8") as f:
+            f.write(HTML_CODE)
+
+# --- 2. БАЗА ДЕРЕКТЕРІ (SQLite) ---
+def init_db():
+    conn = sqlite3.connect("jakeshop.db")
+    cursor = conn.cursor()
+    cursor.execute('''CREATE TABLE IF NOT EXISTS mods (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, price INTEGER)''')
+    cursor.execute('''CREATE TABLE IF NOT EXISTS keys (id INTEGER PRIMARY KEY AUTOINCREMENT, mod_name TEXT, key_value TEXT, is_sold INTEGER DEFAULT 0)''')
+    cursor.execute('''CREATE TABLE IF NOT EXISTS sales (id INTEGER PRIMARY KEY AUTOINCREMENT, mod_name TEXT, price INTEGER, date TEXT)''')
+    conn.commit()
+    conn.close()
+
+init_db()
+
+# --- 3. TELEGRAM BOT (aiogram 2.x) ---
+bot = Bot(token=BOT_TOKEN)
+storage = MemoryStorage()
+dp = Dispatcher(bot, storage=storage)
+
+class AdminStates(StatesGroup):
+    add_key_mod = State()
+    add_key_value = State()
+
+@dp.message_handler(commands=['start'])
+async def cmd_start(message: types.Message):
+    kb = types.InlineKeyboardMarkup()
+    # WebApp батырмасы Pydroid-тегі ескі нұсқалар үшін dict арқылы берілген
+    kb.add(types.InlineKeyboardButton(text="🛒 jakeshop ашу (Mini App)", web_app={"url": WEB_APP_URL}))
+    kb.add(types.InlineKeyboardButton(text="💬 поддержка", url="https://t.me/Jakesofter"))
+    
+    await message.answer("👋 **jakeshop** дүкеніне қош келдіңіз!\n\nТөмендегі батырма арқылы каталогты ашыңыз:", reply_markup=kb, parse_mode="Markdown")
+
+@dp.message_handler(content_types=types.ContentType.WEB_APP_DATA)
+async def handle_webapp_data(message: types.Message):
+    data = json.loads(message.web_app_data.data)
+    if data.get("action") == "buy":
+        mod_name = data["name"]
+        price = data["price"]
+
+        conn = sqlite3.connect("jakeshop.db")
+        cursor = conn.cursor()
+        cursor.execute("SELECT id, key_value FROM keys WHERE mod_name=? AND is_sold=0 LIMIT 1", (mod_name,))
+        key_item = cursor.fetchone()
+
+        if not key_item:
+            await message.answer(f"❌ Кешіріңіз, **{mod_name}** үшін қазір базада бос кілт жоқ.\n\nӨтініш, админге жазыңыз: @Jakesofter")
+            conn.close()
+            return
+
+        key_id, key_val = key_item
+        cursor.execute("UPDATE keys SET is_sold=1 WHERE id=?", (key_id,))
+        today = datetime.now().strftime("%Y-%m-%d")
+        cursor.execute("INSERT INTO sales (mod_name, price, date) VALUES (?, ?, ?)", (mod_name, price, today))
+        conn.commit()
+        conn.close()
+
+        await message.answer(
+            f"✅ **Сатып алу сәтті өтті!**\n\n"
+            f"🎮 **Мод:** {mod_name}\n"
+            f"💰 **Бағасы:** {price} ₸\n"
+            f"🔑 **Сіздің кілтіңіз:** `{key_val}`\n\n"
+            f"💬 поддержка: @Jakesofter",
+            parse_mode="Markdown"
+        )
+
+# АДМИН ПАНЕЛЬ
+def get_admin_keyboard():
+    kb = types.InlineKeyboardMarkup(row_width=2)
+    kb.add(
+        types.InlineKeyboardButton(text="🔑 Ключ салу (склад)", callback_data="admin_add_key"),
+        types.InlineKeyboardButton(text="📊 Статистика", callback_data="admin_stats")
+    )
+    return kb
+
+@dp.message_handler(commands=['admin'])
+async def cmd_admin(message: types.Message):
+    if message.from_user.id != ADMIN_ID: return
+    await message.answer("⚙️ **jakeshop — Админ панель:**", reply_markup=get_admin_keyboard(), parse_mode="Markdown")
+
+@dp.callback_query_handler(lambda c: c.data == 'admin_stats')
+async def show_stats(call: types.CallbackQuery):
+    if call.from_user.id != ADMIN_ID: return
+    conn = sqlite3.connect("jakeshop.db")
+    cursor = conn.cursor()
+    today = datetime.now().strftime("%Y-%m-%d")
+    
+    cursor.execute("SELECT SUM(price) FROM sales WHERE date=?", (today,))
+    today_income = cursor.fetchone()[0] or 0
+    cursor.execute("SELECT SUM(price) FROM sales")
+    total_income = cursor.fetchone()[0] or 0
+    cursor.execute("SELECT COUNT(*) FROM keys WHERE is_sold=0")
+    available_keys = cursor.fetchone()[0]
+    cursor.execute("SELECT COUNT(*) FROM keys WHERE is_sold=1")
+    sold_keys = cursor.fetchone()[0]
+    conn.close()
+
+    text = (f"📊 **jakeshop статистикасы:**\n\n"
+            f"💵 Бүгінгі табыс: **{today_income} ₸**\n"
+            f"💰 Жалпы табыс: **{total_income} ₸**\n\n"
+            f"🔑 Қолжетімді кілттер: **{available_keys} шт**\n"
+            f"✅ Сатылған кілттер: **{sold_keys} шт**")
+    await call.message.edit_text(text, reply_markup=get_admin_keyboard(), parse_mode="Markdown")
+
+# СКЛАДҚА КІЛТ ҚОСУ
+@dp.callback_query_handler(lambda c: c.data == 'admin_add_key')
+async def start_add_key(call: types.CallbackQuery):
+    await AdminStates.add_key_mod.set()
+    await call.message.answer("Кілт қосылатын мод атын жазыңыз (мысалы: `pubg cheat`):")
+
+@dp.message_handler(state=AdminStates.add_key_mod)
+async def process_key_mod(message: types.Message, state: FSMContext):
+    async with state.proxy() as data:
+        data['mod_name'] = message.text.lower()
+    await AdminStates.add_key_value.set()
+    await message.answer("Кілтті енгізіңіз:")
+
+@dp.message_handler(state=AdminStates.add_key_value)
+async def process_key_val(message: types.Message, state: FSMContext):
+    async with state.proxy() as data:
+        mod_name = data['mod_name']
+    
+    conn = sqlite3.connect("jakeshop.db")
+    cursor = conn.cursor()
+    cursor.execute("INSERT INTO keys (mod_name, key_value) VALUES (?, ?)", (mod_name, message.text))
+    conn.commit()
+    conn.close()
+    
+    await message.answer(f"🔑 **{mod_name}** үшін кілт сақталды!")
+    await state.finish()
+
+# --- 4. ІСКЕ ҚОСУ ---
+async def on_startup(dp):
+    create_html_if_not_exists()
+    print("🚀 Pydroid 3: jakeshop боты сәтті іске қосылды!")
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    executor.start_polling(dp, on_startup=on_startup, skip_updates=True)
